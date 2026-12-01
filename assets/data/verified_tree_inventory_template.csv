@@ -1,0 +1,3 @@
+id,latitude,longitude,species,health_status,soil_moisture,last_observed_at,source
+# Replace this comment and add one row per GPS-surveyed tree. Do not enter demo points here.
+# Example: ZP-001,30.044530,30.995990,Date Palm,healthy,47,2026-10-22T12:00:00Z,field survey

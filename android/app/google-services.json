@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "165923459168",
+    "project_id": "greensense-3be52",
+    "storage_bucket": "greensense-3be52.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:165923459168:android:549c3f66936d544f28b305",
+        "android_client_info": {
+          "package_name": "com.example.amrf11"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "165923459168-2upiodvpbe1cuf6ornsb7t7d4hj5ssfp.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCa8MMz47a8zCpT9RO9a3WWAOTNvMFLd3U"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "165923459168-2upiodvpbe1cuf6ornsb7t7d4hj5ssfp.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

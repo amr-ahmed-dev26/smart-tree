@@ -1,0 +1,30 @@
+{
+  "name": "greensense-api",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "test": "node --test test/api.test.js test/schedules.test.js",
+    "check": "node --check src/server.js && node --check src/app.js && node --check src/store.js",
+    "set-role": "node scripts/set-role.js",
+    "create-device": "node scripts/create-device.js",
+    "revoke-device": "node scripts/revoke-device.js",
+    "seed-demo": "node scripts/seed-demo.js",
+    "simulate-device": "node scripts/simulate-device.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.6.1",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.1.0",
+    "firebase-admin": "^13.4.0",
+    "helmet": "^8.1.0",
+    "pino-http": "^10.5.0",
+    "zod": "^4.1.11"
+  }
+}
