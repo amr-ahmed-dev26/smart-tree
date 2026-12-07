@@ -1,0 +1,230 @@
+rules_version = '2';
+
+// =====================================================================
+// GreenSense: Security Rules
+//
+// الداتا مشتركة لكل الشركة (مش نسخة لكل مستخدم):
+//   compounds, zones, trees, sensor_nodes, sensor_readings,
+//   irrigation_events, settings
+// وكل مستخدم ليه ملف users/{uid} فيه دوره، وإعداداته الشخصية تحت
+// users/{uid}/private/...
+//
+// الأدوار:
+//   manager     كل حاجة + تغيير أدوار الموظفين + المحاكي + إعدادات الري
+//   supervisor  يرسم ويضيف ويحذف (مناطق، أشجار، سينسورات) ويطلب ري
+//   technician  يقرا بس
+//
+// الـ backend (الـ ESP32) بيكتب بـ firebase-admin، وده بيعدّي الـ Rules أصلاً.
+// =====================================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ───────── مساعدات ─────────
+    function signedIn() {
+      return request.auth != null;
+    }
+    function profilePath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+    function isStaff() {
+      return signedIn() && exists(profilePath());
+    }
+    function role() {
+      return get(profilePath()).data.role;
+    }
+    function isManager() {
+      return isStaff() && role() == 'manager';
+    }
+    function canEdit() {
+      return isStaff() && role() in ['manager', 'supervisor'];
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function changedOnly(keys) {
+      return incoming().diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+    function isNum(v) {
+      return v is int || v is float;
+    }
+    function validLatLon(lat, lon) {
+      return isNum(lat) && isNum(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+    }
+    function shortText(v, max) {
+      return v is string && v.size() > 0 && v.size() <= max;
+    }
+    // كمبوند أو منطقة: نفس الشكل (CompoundModel.toJson)
+    function validArea(d) {
+      return d.keys().hasOnly(['name', 'latitude', 'longitude', 'radiusMeters', 'polygon'])
+          && shortText(d.name, 120)
+          && validLatLon(d.latitude, d.longitude)
+          && isNum(d.radiusMeters) && d.radiusMeters >= 0
+          && (!('polygon' in d) || (d.polygon is list && d.polygon.size() <= 500));
+    }
+
+    // ───────── الموظفين ─────────
+    match /users/{uid} {
+      // الموظفين يشوفوا بعض. والحساب الجديد (لسه مالوش ملف) يقدر يقرا ملفه هو،
+      // عشان الأبلكيشن يعرف إنه محتاج يعمله.
+      allow read: if isStaff() || (signedIn() && request.auth.uid == uid);
+
+      // أول login: الأبلكيشن بيعمل الملف. أي حد جديد بيبدأ technician،
+      // والـ manager هو اللي يرقّيه (أو سكريبت set-role في الـ backend).
+      allow create: if signedIn() && request.auth.uid == uid
+          && incoming().keys().hasOnly(['name', 'email', 'phone', 'role', 'createdAt'])
+          && incoming().role == 'technician'
+          && incoming().createdAt == request.time
+          && (!('name' in incoming()) || incoming().name is string && incoming().name.size() <= 100)
+          && (!('phone' in incoming()) || incoming().phone is string && incoming().phone.size() <= 20)
+          && (!('email' in incoming()) || incoming().email == request.auth.token.get('email', null));
+
+      // كل واحد يعدّل اسمه وتليفونه. الـ manager بس يغيّر الأدوار.
+      allow update: if (signedIn() && request.auth.uid == uid
+                        && changedOnly(['name', 'phone'])
+                        && incoming().name is string && incoming().name.size() <= 100)
+                    || (isManager()
+                        && changedOnly(['role'])
+                        && incoming().role in ['manager', 'supervisor', 'technician']);
+      allow delete: if false;
+
+      // إعدادات شخصية (الإشعارات، الوضع الليلي، التنبيهات المقروءة): لصاحبها بس
+      match /private/{doc} {
+        allow read, write: if signedIn() && request.auth.uid == uid;
+      }
+    }
+
+    // ───────── الكمبوندات ومناطق الري ─────────
+    match /compounds/{id} {
+      allow read: if isStaff();
+      allow create, update: if canEdit() && validArea(incoming());
+      allow delete: if canEdit();
+    }
+    match /zones/{id} {
+      allow read: if isStaff();
+      allow create, update: if canEdit() && validArea(incoming());
+      allow delete: if canEdit();
+    }
+
+    // ───────── الأشجار ─────────
+    match /trees/{id} {
+      allow read: if isStaff();
+      allow create, update: if canEdit()
+          && validLatLon(incoming().latitude, incoming().longitude)
+          && shortText(incoming().name, 120);
+      allow delete: if canEdit();
+    }
+
+    // ───────── السينسورات ─────────
+    match /sensor_nodes/{id} {
+      allow read: if isStaff();
+
+      // تسجيل سينسور من الخريطة (مكانه واسمه). القرايات الحقيقية بيكتبها الـ backend.
+      allow create: if canEdit()
+          && incoming().keys().hasOnly(['name', 'lat', 'lon', 'simulated',
+                                         'soilMoisture', 'temperature', 'humidity', 'updatedAt'])
+          && shortText(incoming().name, 60)
+          && validLatLon(incoming().lat, incoming().lon)
+          && (incoming().get('simulated', false) == false
+              || isManager());
+
+      // المحاكي (manager بس): يحدّث قرايات السينسورات التجريبية بس
+      allow update: if isManager()
+          && resource.data.get('simulated', false) == true
+          && incoming().simulated == true
+          && changedOnly(['soilMoisture', 'temperature', 'humidity', 'updatedAt', 'simulated']);
+
+      allow delete: if canEdit();
+    }
+
+    match /sensor_readings/{id} {
+      allow read: if isStaff();
+      // القرايات الحقيقية من الـ backend. التطبيق يكتب قرايات المحاكي بس.
+      allow create: if isManager() && incoming().simulated == true;
+      allow delete: if isManager() && resource.data.get('simulated', false) == true;
+      allow update: if false;
+    }
+
+    // ───────── أوامر الري وسجله ─────────
+    match /irrigation_events/{id} {
+      allow read: if isStaff();
+
+      // طلب ري (manager أو supervisor). الحالة بتبدأ pending والـ ESP32 أو المحاكي يكمّلها.
+      allow create: if canEdit()
+          && incoming().keys().hasOnly(['zoneId', 'zoneName', 'durationMinutes', 'status',
+                                         'requestedAt', 'source', 'simulated', 'requestedBy'])
+          && incoming().status == 'pending'
+          && incoming().requestedAt == request.time
+          && incoming().requestedBy == request.auth.uid
+          && incoming().simulated == false
+          && incoming().durationMinutes is int
+          && incoming().durationMinutes >= 1 && incoming().durationMinutes <= 120
+          && shortText(incoming().zoneId, 100)
+          && shortText(incoming().source, 20)
+          && exists(/databases/$(database)/documents/zones/$(incoming().zoneId));
+
+      allow update: if
+          // إلغاء أمر لسه ما خلصش
+          (canEdit()
+             && resource.data.status in ['pending', 'running']
+             && incoming().status == 'cancelled'
+             && incoming().finishedAt == request.time
+             && changedOnly(['status', 'finishedAt', 'cancelledBy'])
+             && incoming().cancelledBy == request.auth.uid)
+          // المحاكي (manager): بيشغّل ويقفّل المحبس التجريبي
+       || (isManager()
+             && incoming().simulated == true
+             && resource.data.status in ['pending', 'running']
+             && incoming().status in ['running', 'done']
+             && changedOnly(['status', 'startedAt', 'finishedAt', 'litersUsed', 'simulated']));
+
+      allow delete: if false;
+    }
+
+    // ───────── المرحلة 2: المحابس والمواسير وجدول الري ─────────
+    match /valves/{id} {
+      allow read: if isStaff();
+      allow create, update: if canEdit()
+          && incoming().keys().hasOnly(['name', 'lat', 'lon', 'zoneId', 'flowLpm'])
+          && shortText(incoming().name, 60)
+          && validLatLon(incoming().lat, incoming().lon)
+          && shortText(incoming().zoneId, 100)
+          && (!('flowLpm' in incoming())
+              || (isNum(incoming().flowLpm) && incoming().flowLpm > 0 && incoming().flowLpm <= 1000));
+      allow delete: if canEdit();
+    }
+    match /pipes/{id} {
+      allow read: if isStaff();
+      allow create, update: if canEdit()
+          && incoming().keys().hasOnly(['valveId', 'points', 'diameterMm'])
+          && shortText(incoming().valveId, 100)
+          && incoming().points is list
+          && incoming().points.size() >= 2 && incoming().points.size() <= 500;
+      allow delete: if canEdit();
+    }
+    match /schedules/{id} {
+      allow read: if isStaff();
+      allow create, update: if canEdit()
+          && incoming().keys().hasOnly(['zoneId', 'zoneName', 'times', 'days',
+                                         'durationMinutes', 'enabled', 'smartEt'])
+          && shortText(incoming().zoneId, 100)
+          && incoming().times is list
+          && incoming().times.size() >= 1 && incoming().times.size() <= 12
+          && incoming().days is list && incoming().days.size() <= 7
+          && incoming().durationMinutes is int
+          && incoming().durationMinutes >= 1 && incoming().durationMinutes <= 120
+          && incoming().enabled is bool
+          && incoming().smartEt is bool;
+      allow delete: if canEdit();
+    }
+
+    // ───────── إعدادات الشركة (وضع الري، التدفق، الهدف اليومي) ─────────
+    match /settings/{doc} {
+      allow read: if isStaff();
+      allow write: if canEdit();
+    }
+
+    // الأجهزة (مفاتيح الـ ESP32) والعدّادات: الـ backend بس
+    match /devices/{id}  { allow read, write: if false; }
+    match /counters/{id} { allow read, write: if false; }
+  }
+}
